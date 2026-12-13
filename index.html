@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ckb" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ڕێنیشاندەری نابینا</title>
+<style>
+body{margin:0;background:#000;color:#ffe600;font-family:"Noto Naskh Arabic",Tahoma,sans-serif;text-align:center;line-height:1.8}
+main{max-width:600px;margin:auto;padding:16px}
+video{width:100%;border-radius:12px;background:#111}
+input,button{font:inherit;box-sizing:border-box;width:100%;border-radius:12px;border:2px solid #ffe600;margin-top:10px;padding:12px}
+input{background:#000;color:#ffe600;direction:ltr}
+button{background:#ffe600;color:#000;font-size:1.4rem;cursor:pointer}
+#text{font-size:1.8rem;min-height:3.6em}
+</style>
+</head>
+<body>
+<main>
+  <h1>ڕێنیشاندەری نابینا</h1>
+  <video id="v" autoplay playsinline muted></video>
+  <input id="key" type="password" placeholder="Gemini API Key" aria-label="Gemini API Key">
+  <button id="go">دەست پێ بکە</button>
+  <button id="read">نووسینەکە بخوێنەوە</button>
+  <p id="text" aria-live="polite">دیمۆیە. جێی گۆچان ناگرێتەوە.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const v = $('v');
+let audio, running = false, busy = false, previous = '';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function gemini(model, body){
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: 'POST',
+    headers: {'Content-Type':'application/json', 'x-goog-api-key': $('key').value.trim()},
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error?.message || res.status);
+  return data.candidates[0].content.parts;
+}
+
+// دەنگی کوردی
+async function speak(text){
+  const parts = await gemini('gemini-3.8-flash-lite-tts', {
+    contents: [{role:'user', parts:[{text}]}],
+    generationConfig: {responseModalities:['AUDIO'], speechConfig:{voiceConfig:{voice:'Kore'}}}
+  });
+  const bytes = Uint8Array.from(atob(parts.find(p => p.inlineData).inlineData.data), ch => ch.charCodeAt(0));
+  let buffer;
+  if (String.fromCharCode(...bytes.slice(0,4)) === 'RIFF') buffer = await audio.decodeAudioData(bytes.buffer);
+  else { // PCM 24kHz 16-bit
+    const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
+    buffer = audio.createBuffer(1, pcm.length, 24000);
+    buffer.getChannelData(0).set(Float32Array.from(pcm, s => s / 32768));
+  }
+  await new Promise(done => {
+    const src = audio.createBufferSource();
+    src.buffer = buffer; src.connect(audio.destination); src.onended = done; src.start();
+  });
+}
+
+async function look(readText){
+  if (busy || !v.videoWidth) return;
+  busy = true;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = Math.round(512 * v.videoHeight / v.videoWidth);
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const task = readText
+      ? 'Read the visible text exactly. If it is unclear, say so in Central Kurdish and do not guess. Give no medical advice.'
+      : `You guide a blind person. In Central Kurdish (Sorani), one short sentence: the most important obstacle or object ahead and its side (left, front, right). Never say the way is safe or clear. If nothing important changed since "${previous}", reply only SAME.`;
+    const parts = await gemini(readText ? 'gemini-flash-latest' : 'gemini-3.5-flash-lite', {
+      contents: [{parts:[
+        {inline_data:{mime_type:'image/jpeg', data:c.toDataURL('image/jpeg', 0.85).split(',')[1]}},
+        {text: task}
+      ]}]
+    });
+    const answer = parts.map(p => p.text || '').join('').trim();
+    if (answer && answer !== 'SAME'){
+      if (!readText) previous = answer;
+      $('text').textContent = answer;
+      try { await speak(answer); }
+      catch (e) { running = false; $('go').textContent = 'دەست پێ بکە'; $('text').textContent = answer + ' | هەڵەی دەنگ: ' + e.message; }
+    }
+  } catch (e) {
+    $('text').textContent = 'هەڵە: ' + e.message;
+  }
+  busy = false;
+}
+
+async function start(){
+  if (navigator.audioSession) navigator.audioSession.type = 'playback'; // iPhone: دەنگ تەنانەت لە بێدەنگیشدا
+  audio = audio || new AudioContext();
+  await audio.resume();
+  if (!v.srcObject) v.srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+}
+
+$('go').onclick = async () => {
+  if (running){ running = false; $('go').textContent = 'دەست پێ بکە'; return; }
+  if (!$('key').value.trim()) return $('text').textContent = 'سەرەتا کلیلەکە بنووسە.';
+  try { await start(); } catch (e) { return $('text').textContent = 'کامێرا نەکرایەوە.'; }
+  running = true; $('go').textContent = 'ڕابگرە';
+  while (running){ await look(false); await sleep(1500); }
+};
+
+$('read').onclick = async () => {
+  try { await start(); } catch (e) { return $('text').textContent = 'کامێرا نەکرایەوە.'; }
+  while (busy) await sleep(200);
+  look(true);
+};
+</script>
+</body>
+</html>
